@@ -1,7 +1,18 @@
 from unittest.mock import MagicMock, patch
+
+import pytest
+from openai.types.chat import ChatCompletion
+
 from chat.agent import ChatAgent
 from chat.sessions import ChatSessionManager
 from config import DEEPSEEK_BASE_URL
+
+
+@pytest.fixture(autouse=True)
+def offline_client(monkeypatch):
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "test_key")
+    with patch("chat.agent.OpenAI"):
+        yield
 
 
 def test_chat_agent_initialization():
@@ -76,7 +87,8 @@ def test_chat_agent_omits_tools_on_final_iteration(mock_openai):
     final_call_kwargs = mock_create.call_args_list[1].kwargs
     assert first_call_kwargs["tools"] == agent.tools
     assert "tools" not in final_call_kwargs
-    assert agent.messages[-1]["role"] == "tool"
+    assert agent.messages[-1]["role"] == "assistant"
+    assert agent.messages[-1]["content"] == "Final answer"
 
 
 @patch("chat.agent.OpenAI")
@@ -110,8 +122,12 @@ def test_tool_call_assistant_message_includes_reasoning_content(mock_openai):
 
     # The assistant message appended after the first tool call must carry reasoning_content
     assistant_msgs = [m for m in agent.messages if m.get("role") == "assistant"]
-    assert len(assistant_msgs) == 1
-    assert assistant_msgs[0].get("reasoning_content") == "I should list the directory first."
+    assert len(assistant_msgs) == 2
+    assert (
+        assistant_msgs[0].get("reasoning_content")
+        == "I should list the directory first."
+    )
+    assert assistant_msgs[1]["content"] == "Done"
 
 
 # ---------------------------------------------------------------------------
@@ -177,13 +193,13 @@ def test_terminal_dispatch_default_timeout(mock_run):
     agent = ChatAgent(project_dir="/my/project", terminal_enabled=True)
     agent.dispatch_tool_call("terminal", {"command": "echo hi", "explanation": "x"})
     _, _, actual_timeout = mock_run.call_args.args
-    assert actual_timeout == 30
+    assert actual_timeout == 10  # Default advertised by the tool schema.
 
 
 def test_terminal_dispatch_disabled_returns_unavailable():
     agent = ChatAgent(project_dir="/my/project", terminal_enabled=False)
     result = agent.dispatch_tool_call(
-        "terminal", {"command": "rm -rf /", "explanation": "bad"}
+        "terminal", {"command": "echo harmless", "explanation": "not permitted"}
     )
     assert "unavailable" in result.lower()
 
@@ -202,3 +218,51 @@ def test_system_prompt_contains_terminal_instructions_when_enabled():
 def test_system_prompt_no_terminal_instructions_when_disabled():
     agent = ChatAgent(project_dir="/test/project", terminal_enabled=False)
     assert "<terminal_tool>" not in agent.system_prompt
+
+
+@patch("chat.agent.OpenAI")
+def test_final_fallback_can_be_reopened(mock_openai, tmp_path):
+    """Even a provider returning tool calls after the limit must leave a resumable turn."""
+
+    def completion(message, count):
+        return ChatCompletion.model_validate(
+            {
+                "id": "test",
+                "model": "offline",
+                "created": 1,
+                "object": "chat.completion",
+                "choices": [{"index": 0, "finish_reason": "stop", "message": message}],
+                "usage": {
+                    "prompt_tokens": 1,
+                    "completion_tokens": count - 1,
+                    "total_tokens": count,
+                },
+            }
+        )
+
+    tool_message = {
+        "role": "assistant",
+        "content": None,
+        "tool_calls": [
+            {
+                "id": "one",
+                "type": "function",
+                "function": {"name": "list_dir", "arguments": "{}"},
+            }
+        ],
+    }
+    mock_openai.return_value.chat.completions.create.side_effect = [
+        completion(tool_message, 5),
+        completion({"role": "assistant", "content": "Saved reply"}, 9),
+    ]
+    sessions = ChatSessionManager(str(tmp_path / "sessions"))
+    sid = sessions.create_session(project_dir=str(tmp_path))
+    agent = ChatAgent(str(tmp_path), max_iterations=0, session_manager=sessions)
+    assert list(agent.run("Question")) == [("Saved reply", "final")]
+    reopened = ChatSessionManager(str(tmp_path / "sessions"), sid)
+    reopened.fix_messages_after_interruption()
+    assert reopened.get_messages()[-1] == {
+        "role": "assistant",
+        "content": "Saved reply",
+    }
+    assert reopened.get_meta()["total_tokens"] == 9
