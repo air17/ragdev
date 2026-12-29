@@ -11,7 +11,7 @@ Telegram bot → `BotEventHandler` (aiogram v3) → `ChatAgent` (agentic loop) �
 - `telegram_bot/middleware.py` — `DatabaseMiddleware`: RBAC + user auto-registration, **fail-open** (DB errors never block handlers)
 - `telegram_bot/db.py` — `AsyncUserDatabase`: async SQLite via SQLModel/SQLAlchemy + Alembic migrations
 - `project_management/const.py` — `PROJECTS` dict: maps project slug → local path + prompt + submodules
-- `config.py` — central config; reads `.env` first, then system env, then defaults
+- `config.py` — central config; respects process environment, loads unset variables from `.env`, then falls back to documented defaults
 - `rag/` — **deprecated**; all symbols emit `DeprecationWarning`. Do not add new code here.
 
 ## Adding a New Project
@@ -32,13 +32,13 @@ Registered tools (see `chat/agent.py:__init__`):
 - `grep_search` → `agent_tools/grep.py:search_codebase` — ripgrep, max 50 results, excludes `tests/`, `__*__/`, hidden files
 - `read_file` / `scroll_up` / `scroll_down` → `agent_tools/read_file.py`, 250 lines per call
 - `list_dir` → `agent_tools/file_list.py:ls`
-- `terminal` → always returns unavailable (placeholder, never executes)
+- `terminal` → disabled by default; available to an authenticated superadmin in the chat handler. Runs on the host. A working directory is not a sandbox.
 
 `agent_tools/file_list.py:search_files_recursive` is deprecated and not exposed as a tool.
 
 ## RBAC
 
-New users default to `is_active=False`. A superadmin must `/activate <user_id>`. Roles: `user`, `superadmin`. `DatabaseMiddleware` is **fail-open**: any DB exception during auth continues to the handler (logged but not raised).
+New users default to `is_active=False`. A superadmin must `/activate <user_id>`. Roles: `user`, `superadmin`. `DatabaseMiddleware` retains legacy fail-open behavior on DB errors. Do not rely on it as the only isolation boundary.
 
 ## Environment
 
