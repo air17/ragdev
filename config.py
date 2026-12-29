@@ -68,8 +68,13 @@ FRONTEND_JETLEND_SITE_PROJECT_DIR = get_env_variable(
 )
 
 # DeepSeeK configuration
-DEEPSEEK_API_KEY = get_env_variable("DEEPSEEK_API_KEY")
+DEEPSEEK_API_KEY = os.getenv("DEEPSEEK_API_KEY")
 DEEPSEEK_BASE_URL = get_env_variable("DEEPSEEK_BASE_URL", "https://api.deepseek.com")
 
 # Telegram configuration
-TELEGRAM_BOT_TOKEN = get_env_variable("TELEGRAM_BOT_TOKEN")
+TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN")
+
+# Optional, used only by the deprecated vector retrieval package.
+MILVUS_ENDPOINT = os.getenv("MILVUS_ENDPOINT")
+MILVUS_TOKEN = os.getenv("MILVUS_TOKEN")
+GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")

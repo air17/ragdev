@@ -38,14 +38,14 @@ MAX_MESSAGE_LENGTH: int = (
 class BotEventHandler:
     """Example class showing database method calls for different Telegram events"""
 
-    router: Router = Router()
-
-    cache: dict[str, Any] = {}
+    # Registration and in-flight requests belong to one dispatcher instance.
     ONGOING_GENERATION_CACHE_KEY = "ongoing_generation"
     STOP_GENERATION_CACHE_KEY = "stop_generation"
 
     def __init__(self, db: AsyncUserDatabase):
         self.db: AsyncUserDatabase = db
+        self.router = Router()
+        self.cache: dict[str, Any] = {}
         self.logger = logging.getLogger(self.__class__.__name__)
         self.setup_handlers()
 
@@ -806,12 +806,20 @@ class BotEventHandler:
 
         user_id: int = message.from_user.id
 
-        if user_id in self.cache.get(self.ONGOING_GENERATION_CACHE_KEY, set()):
+        ongoing: set[int] = self.cache.setdefault(
+            self.ONGOING_GENERATION_CACHE_KEY, set()
+        )
+        if user_id in ongoing:
             await message.answer(
                 "⏳ Please wait, still generating a previous response..."
             )
             return
 
+        # Reserve the slot before the first database await. A competing update
+        # must neither enter the same session nor release the first update's slot.
+        ongoing.add(user_id)
+        stopped: set[int] = self.cache.setdefault(self.STOP_GENERATION_CACHE_KEY, set())
+        stopped.discard(user_id)
         try:
             # Check for active session
             user: User = await self.db.get_user(user_id)
@@ -842,11 +850,6 @@ class BotEventHandler:
             # If an assistant message with tool_calls has no following tool responses,
             # the API returns 400 on the next request.
             session_manager.fix_messages_after_interruption()
-
-            self.cache.setdefault(self.ONGOING_GENERATION_CACHE_KEY, set()).add(user_id)
-            self.cache.setdefault(self.STOP_GENERATION_CACHE_KEY, set()).discard(
-                user_id
-            )
 
             agent: ChatAgent = ChatAgent(
                 project_dir=session_manager.project_dir,
@@ -924,7 +927,8 @@ class BotEventHandler:
             except DatabaseError as e:
                 self.logger.error(f"Database error logging message activity: {e}")
         finally:
-            self.cache[self.ONGOING_GENERATION_CACHE_KEY].discard(user_id)
+            ongoing.discard(user_id)
+            stopped.discard(user_id)
 
     @staticmethod
     async def _update_meta_message(

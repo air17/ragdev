@@ -1,3 +1,4 @@
+from functools import lru_cache
 from typing import Literal
 
 from openai import OpenAI
@@ -6,12 +7,14 @@ from openai.types.chat import (
     ChatCompletionSystemMessageParam,
 )
 
-from config import DEEPSEEK_API_KEY, DEEPSEEK_BASE_URL
+from config import DEEPSEEK_BASE_URL, get_env_variable
 
-deepseek_client = OpenAI(
-    api_key=DEEPSEEK_API_KEY,
-    base_url=DEEPSEEK_BASE_URL,
-)
+
+@lru_cache(maxsize=1)
+def get_deepseek_client() -> OpenAI:
+    return OpenAI(
+        api_key=get_env_variable("DEEPSEEK_API_KEY"), base_url=DEEPSEEK_BASE_URL
+    )
 
 
 def query_deepseek(
@@ -28,7 +31,8 @@ def query_deepseek(
     messages.append(ChatCompletionUserMessageParam(content=query, role="user"))
     thinking_type = "enabled" if thinking else "disabled"
     return (
-        deepseek_client.chat.completions.create(
+        get_deepseek_client()
+        .chat.completions.create(
             model=model,
             messages=messages,
             extra_body={"thinking": {"type": thinking_type}},

@@ -1,4 +1,5 @@
 import pytest
+import asyncio
 from unittest.mock import AsyncMock, Mock, patch, MagicMock
 
 # Import your actual modules
@@ -308,6 +309,10 @@ class TestTerminalEnabledFlag:
                 "telegram_bot.event_handler.ChatSessionManager", return_value=mock_sm
             ),
             patch("telegram_bot.event_handler.ChatAgent", mock_agent_cls),
+            patch(
+                "telegram_bot.event_handler.markdown_to_telegram_html_ai",
+                return_value="answer",
+            ),
         ):
             await handler.handle_chat_message(mock_message, AsyncMock())
 
@@ -334,8 +339,48 @@ class TestTerminalEnabledFlag:
                 "telegram_bot.event_handler.ChatSessionManager", return_value=mock_sm
             ),
             patch("telegram_bot.event_handler.ChatAgent", mock_agent_cls),
+            patch(
+                "telegram_bot.event_handler.markdown_to_telegram_html_ai",
+                return_value="answer",
+            ),
         ):
             await handler.handle_chat_message(mock_message, AsyncMock())
 
         _, kwargs = mock_agent_cls.call_args
         assert kwargs.get("terminal_enabled") is False
+
+
+def test_router_and_request_state_are_instance_local(mock_db):
+    first, second = BotEventHandler(mock_db), BotEventHandler(mock_db)
+    assert first.router is not second.router
+    assert len(first.router.message.handlers) == len(second.router.message.handlers)
+    assert first.cache is not second.cache
+
+
+@pytest.mark.asyncio
+async def test_overlapping_messages_only_enter_once_and_release_slot(mock_db):
+    handler = BotEventHandler(mock_db)
+    message, _, _ = _make_chat_message_mocks(BotConstants.ROLE_USER)
+    second, _, _ = _make_chat_message_mocks(BotConstants.ROLE_USER)
+    entered, finish = asyncio.Event(), asyncio.Event()
+
+    async def lookup(user_id):
+        entered.set()
+        await finish.wait()
+        return None  # normal early return if no chat has been selected
+
+    mock_db.get_user.side_effect = lookup
+    with patch.object(handler, "handle_current_state", AsyncMock(return_value=False)):
+        first = asyncio.create_task(handler.handle_chat_message(message, AsyncMock()))
+        await asyncio.wait_for(entered.wait(), timeout=2)
+        try:
+            await asyncio.wait_for(
+                handler.handle_chat_message(second, AsyncMock()), timeout=2
+            )
+            assert "Please wait" in second.answer.await_args.args[0]
+            assert mock_db.get_user.await_count == 1
+        finally:
+            finish.set()
+            await first
+        await handler.handle_chat_message(second, AsyncMock())
+    assert mock_db.get_user.await_count == 2

@@ -1,4 +1,6 @@
 import asyncio
+import logging
+from contextlib import AsyncExitStack
 
 from aiogram import Bot, Dispatcher
 from aiogram.types import BotCommand
@@ -19,15 +21,22 @@ from telegram_bot.tasks import (
 )
 
 
-async def setup_production_bot():
-    """Complete production bot setup with all features"""
+BOT_COMMANDS: list[BotCommand] = [
+    BotCommand(command="/start", description="Start a new chat session"),
+    BotCommand(command="/help", description="Show help information"),
+    BotCommand(command="/my_chats", description="List all your chat sessions"),
+    BotCommand(command="/end_chat", description="End the current chat session"),
+    BotCommand(command="/stop", description="Stop the current response"),
+    BotCommand(command="/list_branches", description="List all branches"),
+    BotCommand(command="/current_branch", description="Show current branch"),
+    BotCommand(command="/pull_current_branch", description="Pull current branch"),
+    BotCommand(command="/settings", description="Your settings"),
+    BotCommand(command="/admin", description="Admin panel"),
+    BotCommand(command="/id", description="Get your user ID"),
+]
 
-    # Initialize database
-    db = AsyncUserDatabase("production_bot.db")
-    await db.initialize()
 
-    # Initialize bot and dispatcher
-    bot = Bot(token=config.TELEGRAM_BOT_TOKEN)
+def create_dispatcher(db: AsyncUserDatabase) -> Dispatcher:
     dp = Dispatcher()
 
     # Add middleware for auto-registration
@@ -56,9 +65,11 @@ async def setup_production_bot():
     event_handler = BotEventHandler(db)
     dp.include_router(event_handler.router)
 
-    # Initialize scheduler for periodic tasks
+    return dp
+
+
+def create_scheduler(db: AsyncUserDatabase, bot: Bot) -> AsyncIOScheduler:
     scheduler = AsyncIOScheduler()
-    scheduler.start()
     # clean up old activity records daily
     scheduler.add_job(
         db.cleanup_old_activities,
@@ -94,42 +105,31 @@ async def setup_production_bot():
         misfire_grace_time=300,
     )
 
-    # Setup all available commands
-    all_commands: list[BotCommand] = [
-        BotCommand(command="/start", description="Start a new chat session"),
-        BotCommand(command="/help", description="Show help information"),
-        BotCommand(command="/my_chats", description="List all your chat sessions"),
-        BotCommand(command="/end_chat", description="End the current chat session"),
-        BotCommand(command="/stop", description="Stop the current response"),
-        BotCommand(command="/list_branches", description="List all branches"),
-        BotCommand(command="/current_branch", description="Show current branch"),
-        BotCommand(command="/pull_current_branch", description="Pull current branch"),
-        BotCommand(command="/settings", description="Your settings"),
-        BotCommand(command="/admin", description="Admin panel"),
-        BotCommand(command="/id", description="Get your user ID"),
-    ]
-    await bot.set_my_commands(all_commands)
+    return scheduler
 
-    # Setup graceful shutdown
-    async def on_shutdown():
-        print("🛑 Shutting down bot...")
-        await db.cleanup_old_activities(
-            days=BotConstants.DEFAULT_CLEANUP_DAYS
-        )  # Final cleanup
-        scheduler.shutdown()
 
-    # Register shutdown handler
-    dp.shutdown.register(on_shutdown)
+async def setup_production_bot() -> None:
+    token = config.get_env_variable("TELEGRAM_BOT_TOKEN")
+    config.get_env_variable("DEEPSEEK_API_KEY")
+    async with AsyncExitStack() as cleanup:
+        bot = Bot(token=token)
+        cleanup.push_async_callback(bot.session.close)
+        db = AsyncUserDatabase("production_bot.db")
+        cleanup.callback(db.engine.dispose)
+        await db.initialize()
 
-    print("🚀 Bot starting...")
-
-    # Start polling
-    try:
-        await dp.start_polling(bot)
-    except KeyboardInterrupt:
-        await on_shutdown()
+        dispatcher = create_dispatcher(db)
+        scheduler = create_scheduler(db, bot)
+        await bot.set_my_commands(BOT_COMMANDS)
+        scheduler.start()
+        cleanup.push_async_callback(
+            db.cleanup_old_activities, days=BotConstants.DEFAULT_CLEANUP_DAYS
+        )
+        cleanup.callback(scheduler.shutdown, wait=False)
+        logging.getLogger(__name__).info("Bot starting")
+        await dispatcher.start_polling(bot, close_bot_session=False)
 
 
 if __name__ == "__main__":
-    # Run the production bot
+    logging.basicConfig(level=logging.INFO)
     asyncio.run(setup_production_bot())

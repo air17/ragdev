@@ -1,5 +1,6 @@
 import json
-from typing import TypedDict, Generator
+import logging
+from typing import Generator
 
 from openai import OpenAI
 from openai.types.chat import (
@@ -23,17 +24,21 @@ from agent_tools.read_file import (
 from agent_tools.terminal import run_terminal_command
 from chat.const import SYSTEM_PROMPT, TERMINAL_INSTRUCTIONS
 from chat.sessions import ChatSessionManager
+from chat.types import Message
 from config import (
     DEEPSEEK_BASE_URL,
-    DEEPSEEK_API_KEY,
+    get_env_variable,
 )
+
+
+logger = logging.getLogger(__name__)
 
 
 class ChatAgent:
     def __init__(
         self,
         project_dir: str,
-        api_key: str = DEEPSEEK_API_KEY,
+        api_key: str | None = None,
         model: str = "deepseek-v4-flash",
         max_iterations: int = 15,
         session_manager: ChatSessionManager | None = None,
@@ -41,12 +46,17 @@ class ChatAgent:
     ) -> None:
         # session is optional; if provided, messages are loaded from it and persisted there
         self.session_manager: ChatSessionManager | None = session_manager
-        self.messages: list[type[TypedDict]] = (
+        self.messages: list[Message] = (
             self.session_manager.get_messages() if self.session_manager else []
         )
 
         self.max_iterations: int = max_iterations
-        self.deepseek: OpenAI = OpenAI(api_key=api_key, base_url=DEEPSEEK_BASE_URL)
+        self.deepseek: OpenAI = OpenAI(
+            api_key=api_key
+            if api_key is not None
+            else get_env_variable("DEEPSEEK_API_KEY"),
+            base_url=DEEPSEEK_BASE_URL,
+        )
         self.model: str = model
         self.project_dir: str = project_dir
         self.terminal_enabled: bool = terminal_enabled
@@ -267,9 +277,7 @@ class ChatAgent:
                 **completion_kwargs
             )
             new_assistant_message: ChatCompletionMessage = response.choices[0].message
-            print(
-                f"ASSISTANT_OUTPUT: {new_assistant_message.content}\nTOOL_CALLS: {new_assistant_message.tool_calls}"
-            )
+            logger.debug("Model replied on iteration %d", iterations + 1)
             if new_assistant_message.tool_calls:
                 # Yield the assistant's output before processing tool calls
                 if new_assistant_message.content:
@@ -282,15 +290,12 @@ class ChatAgent:
                             role="user",
                         )
                     )
-                    final_response: ChatCompletionMessage = (
-                        self.deepseek.chat.completions.create(
-                            model=self.model, messages=self.messages
-                        )
-                        .choices[0]
-                        .message
+                    fallback = self.deepseek.chat.completions.create(
+                        model=self.model, messages=self.messages
                     )
-                    self._append_message(final_response)
-                    yield final_response.content, "final"
+                    reply = fallback.choices[0].message
+                    self._save_final_reply(reply, fallback)
+                    yield reply.content, "final"
                     return
 
                 # Build the assistant message dict; reasoning_content must be
@@ -319,10 +324,9 @@ class ChatAgent:
                     tool = tool_call.function.name
                     args_json = tool_call.function.arguments
                     args = json.loads(args_json)
-                    print(f"TOOL_CALL: {tool}({args})")
+                    logger.debug("Dispatching tool %s", tool)
                     # Dispatch
                     result: str = self.dispatch_tool_call(tool, args)
-                    print(f"TOOL_RESULT: {result}")
                     self._append_message(
                         ChatCompletionToolMessageParam(
                             role="tool",
@@ -334,26 +338,21 @@ class ChatAgent:
                 # No tool calls; persist and yield the final response.
                 # The message must be saved so fix_messages_after_interruption()
                 # can identify it as a complete assistant turn on the next request.
-                response_text: str = new_assistant_message.content
-                final_msg: dict = {
-                    "role": "assistant",
-                    "content": response_text,
-                }
-                final_reasoning: str | None = (
-                    new_assistant_message.reasoning_content
-                    if hasattr(new_assistant_message, "reasoning_content")
-                    else None
-                )
-                if final_reasoning:
-                    final_msg["reasoning_content"] = final_reasoning
-                self._append_message(
-                    final_msg,
-                    total_tokens=response.usage.total_tokens
-                    if response.usage
-                    else None,
-                )
-                yield response_text, "final"
+                self._save_final_reply(new_assistant_message, response)
+                yield new_assistant_message.content, "final"
                 return
+
+    def _save_final_reply(
+        self, reply: ChatCompletionMessage, response: ChatCompletion
+    ) -> None:
+        message: Message = {"role": "assistant", "content": reply.content}
+        reasoning = getattr(reply, "reasoning_content", None)
+        if reasoning:
+            message["reasoning_content"] = reasoning
+        self._append_message(
+            message,
+            total_tokens=response.usage.total_tokens if response.usage else None,
+        )
 
     def run(self, user_question: str) -> Generator[tuple[str, str], None, None]:
         if "deepseek" in self.model:
@@ -424,7 +423,7 @@ class ChatAgent:
         return result
 
     def _append_message(
-        self, message: type[TypedDict], total_tokens: int | None = None
+        self, message: Message, total_tokens: int | None = None
     ) -> None:
         """Append message to in-memory history and persist if session provided."""
         self.messages.append(message)
