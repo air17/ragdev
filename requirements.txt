@@ -1,18 +1,3 @@
-aiogram
-alembic
-apscheduler
-bleach
-GitPython
-google-genai
-langchain
-langchain-classic
-langchain_deepseek
-numpy
-openai
-pymilvus
-pytest
-pytest-asyncio
-python-dotenv
-ripgrepy
-sqlalchemy
-sqlmodel
+# Backwards-compatible full install. For just the bot use requirements/bot.txt.
+-r requirements/dev.txt
+-r requirements/legacy.txt

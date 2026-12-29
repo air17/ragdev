@@ -1,0 +1,7 @@
+-r bot.txt
+google-genai
+langchain
+langchain-classic
+langchain_deepseek
+numpy
+pymilvus
