@@ -1153,3 +1153,18 @@ async def test_full_user_lifecycle(db):
     # Verify user is inactive
     inactive_user = await database.get_user(user.user_id)
     assert inactive_user.is_active == 0
+
+
+@pytest.mark.asyncio
+async def test_initialize_outside_repo_preserves_existing_user(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    db = AsyncUserDatabase(tmp_path / "100% local.db")
+    try:
+        await db.initialize()
+        assert await db.add_user(User(user_id=24, first_name="Original"))
+        assert not await db.add_user(User(user_id=24, first_name="New"))
+        assert (await db.get_user(24)).first_name == "Original"
+        await db.initialize()
+        assert (await db.get_user(24)).first_name == "Original"
+    finally:
+        db.engine.dispose()

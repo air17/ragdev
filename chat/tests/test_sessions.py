@@ -218,3 +218,29 @@ def test_fix_messages_after_interruption():
 
         messages = session.get_messages()
         assert len(messages) == 0
+
+
+def test_failed_append_preserves_previous_session(tmp_path, monkeypatch):
+    session = ChatSessionManager(str(tmp_path))
+    sid = session.create_session(initial=[{"role": "assistant", "content": "saved"}])
+    original_bytes = (tmp_path / f"{sid}.pickle").read_bytes()
+
+    def fail_mid_write(data, stream):
+        stream.write(b"partial")
+        raise OSError("no space left")
+
+    monkeypatch.setattr("chat.sessions.pickle.dump", fail_mid_write)
+    with pytest.raises(OSError, match="no space left"):
+        session.append_messages([{"role": "user", "content": "next"}])
+    assert [p.name for p in tmp_path.iterdir()] == [f"{sid}.pickle"]
+    assert (tmp_path / f"{sid}.pickle").read_bytes() == original_bytes
+    assert ChatSessionManager(str(tmp_path), sid).get_messages() == [
+        {"role": "assistant", "content": "saved"}
+    ]
+
+
+def test_reopening_complete_turn_needs_no_write(tmp_path, monkeypatch):
+    manager = ChatSessionManager(str(tmp_path))
+    manager.create_session(initial=[{"role": "assistant", "content": "complete"}])
+    monkeypatch.setattr(manager, "_write", lambda *_: pytest.fail("unnecessary write"))
+    manager.fix_messages_after_interruption()

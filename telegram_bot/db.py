@@ -14,6 +14,7 @@ from alembic.config import Config
 from sqlalchemy import Engine, create_engine
 from sqlalchemy import Column, DateTime, ForeignKey, Index, Integer, Text, event, func
 from sqlalchemy import inspect as sqlalchemy_inspect
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.exc import SQLAlchemyError
 from sqlmodel import Field, SQLModel, Session, col, delete, or_, select, update
 
@@ -223,7 +224,7 @@ def _sqlite_url(db_path: str | Path) -> str:
 
 def _alembic_config(db_path: str | Path) -> Config:
     config = Config(str(Path(__file__).resolve().parents[1] / "alembic.ini"))
-    config.set_main_option("sqlalchemy.url", _sqlite_url(db_path))
+    config.set_main_option("sqlalchemy.url", _sqlite_url(db_path).replace("%", "%%"))
     return config
 
 
@@ -336,7 +337,9 @@ class MigrationManager:
             version = await cls.get_db_version(str(db_path))
             if version == cls.CURRENT_VERSION:
                 cls._validate_legacy_schema(engine)
-                command.stamp(_alembic_config(db_path), "head")
+                migration_config = _alembic_config(db_path)
+                command.stamp(migration_config, INITIAL_ALEMBIC_REVISION)
+                command.upgrade(migration_config, "head")
                 return
 
             raise DatabaseError(
@@ -528,14 +531,16 @@ class AsyncUserDatabase:
         """Add a new user to the database."""
         try:
             async with self.get_session() as session:
-                existing = session.get(UserRecord, user.user_id)
-                if existing:
-                    return False
-
-                session.add(UserRecord(**self._user_to_record_kwargs(user)))
+                statement = (
+                    sqlite_insert(UserRecord)
+                    .values(**self._user_to_record_kwargs(user))
+                    .on_conflict_do_nothing(index_elements=["user_id"])
+                )
+                inserted = session.execute(statement).rowcount == 1
                 session.commit()
-                self.logger.info(f"Added new user: {user.user_id}")
-                return True
+                if inserted:
+                    self.logger.info("Added new user: %s", user.user_id)
+                return inserted
         except Exception as e:
             self.logger.error(f"Error adding user {user.user_id}: {e}")
             raise DatabaseError(f"Failed to add user: {e}")
